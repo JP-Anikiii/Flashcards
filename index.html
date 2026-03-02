@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Wordbook</title>
+    <!-- Tailwind CSS (スタイリング用) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React & ReactDOM (本体) -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- Babel (JSXの変換用) -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- Lucide Icons (アイコン用) -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        .perspective-1000 { perspective: 1000px; }
+        .transform-style-3d { transform-style: preserve-3d; }
+        .backface-hidden { backface-visibility: hidden; }
+        .rotate-y-180 { transform: rotateY(180deg); }
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 10px; }
+        @keyframes shake {
+            0%, 100% { transform: translateX(0); }
+            25% { transform: translateX(-5px); }
+            75% { transform: translateX(5px); }
+        }
+        .animate-shake { animation: shake 0.2s ease-in-out 0s 2; }
+    </style>
+</head>
+<body class="bg-slate-50">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        /**
+         * アイコンコンポーネント (NotFoundError対策済み)
+         */
+        const Icon = ({ name, size = 18, className = "" }) => {
+            const iconRef = useRef(null);
+            useEffect(() => {
+                if (iconRef.current) {
+                    iconRef.current.innerHTML = `<i data-lucide="${name}"></i>`;
+                    lucide.createIcons({
+                        attrs: { width: size, height: size, class: className },
+                        nameAttr: 'data-lucide',
+                        root: iconRef.current
+                    });
+                }
+            }, [name, size, className]);
+            return <span ref={iconRef} className="inline-flex items-center justify-center"></span>;
+        };
+
+        const App = () => {
+            const [view, setView] = useState('input');
+            const [inputText, setInputText] = useState('');
+            const [speechRate, setSpeechRate] = useState(1.0);
+            const [speechPitch, setSpeechPitch] = useState(1.0);
+            const [voiceType, setVoiceType] = useState('female');
+            const [voices, setVoices] = useState([]);
+            
+            const [cards, setCards] = useState([]);
+            const [currentCardIndex, setCurrentCardIndex] = useState(0);
+            const [isFlipped, setIsFlipped] = useState(false);
+            
+            const [quizState, setQuizState] = useState({
+                active: false, questions: [], currentIndex: 0, score: 0,
+                showResult: false, selectedAnswer: null, isCorrect: null
+            });
+
+            // 音声リストの初期化と監視
+            useEffect(() => {
+                const updateVoices = () => {
+                    setVoices(window.speechSynthesis.getVoices());
+                };
+                updateVoices();
+                window.speechSynthesis.onvoiceschanged = updateVoices;
+                return () => { window.speechSynthesis.onvoiceschanged = null; };
+            }, []);
+
+            // 音声読み上げ本体
+            const speak = (text) => {
+                if (!text) return;
+                window.speechSynthesis.cancel();
+                
+                const cleanText = text.replace(/[\[(（\/].*?[\])）\/]/g, '').trim();
+                const textToSpeak = cleanText || text;
+                const utterance = new SpeechSynthesisUtterance(textToSpeak);
+                
+                utterance.rate = speechRate;
+                utterance.pitch = speechPitch;
+                
+                const isEnglish = /^[a-zA-Z0-9\s.,!?-]+$/.test(textToSpeak);
+                utterance.lang = isEnglish ? 'en-US' : 'ja-JP';
+
+                // 利用可能なボイスから最適なものを選択
+                const currentVoices = voices.length > 0 ? voices : window.speechSynthesis.getVoices();
+                const langCode = utterance.lang.split('-')[0];
+                const filteredVoices = currentVoices.filter(v => v.lang.startsWith(langCode));
+
+                if (filteredVoices.length > 0) {
+                    let selectedVoice = null;
+                    if (voiceType === 'male') {
+                        // 男性らしい名前のキーワード
+                        selectedVoice = filteredVoices.find(v => 
+                            /Male|David|Ichiro|Alex|Google US English|Google 日本語/i.test(v.name) && 
+                            !/Female|Zira|Haruka|Kyoko|Samantha/i.test(v.name)
+                        );
+                    } else {
+                        // 女性らしい名前のキーワード
+                        selectedVoice = filteredVoices.find(v => 
+                            /Female|Zira|Haruka|Kyoko|Samantha|Nanami|Ayumi|Microsoft Haruka/i.test(v.name)
+                        );
+                    }
+                    // 見つからない場合は言語の最初のボイス
+                    utterance.voice = selectedVoice || filteredVoices[0];
+                }
+                
+                window.speechSynthesis.speak(utterance);
+            };
+
+            // 効果音
+            const playSound = (type) => {
+                try {
+                    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                    const oscillator = audioCtx.createOscillator();
+                    const gainNode = audioCtx.createGain();
+                    oscillator.connect(gainNode);
+                    gainNode.connect(audioCtx.destination);
+                    if (type === 'correct') {
+                        oscillator.frequency.setValueAtTime(880, audioCtx.currentTime);
+                        gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+                    } else {
+                        oscillator.type = 'sawtooth';
+                        oscillator.frequency.setValueAtTime(200, audioCtx.currentTime);
+                        gainNode.gain.linearRampToValueAtTime(0.01, audioCtx.currentTime + 0.4);
+                    }
+                    oscillator.start(); oscillator.stop(audioCtx.currentTime + 0.4);
+                } catch(e) {}
+            };
+
+            const handleImport = () => {
+                if (!inputText.trim()) return;
+                const lines = inputText.split('\n');
+                const newCards = lines.map((line) => {
+                    const parts = line.split(/[:,\t\-\|]/);
+                    if (parts.length >= 2) return { id: Date.now() + Math.random(), word: parts[0].trim(), meaning: parts.slice(1).join(':').trim() };
+                    return null;
+                }).filter(c => c);
+                setCards(prev => [...prev, ...newCards]);
+                setInputText('');
+            };
+
+            const startQuiz = () => {
+                if (cards.length < 4) return;
+                const shuffled = [...cards].sort(() => 0.5 - Math.random());
+                const qs = shuffled.map(card => {
+                    const others = cards.filter(c => c.id !== card.id).map(c => c.meaning).sort(() => 0.5 - Math.random()).slice(0, 3);
+                    const choices = [...others, card.meaning].sort(() => 0.5 - Math.random());
+                    return { ...card, choices };
+                });
+                setQuizState({ active: true, questions: qs, currentIndex: 0, score: 0, showResult: false, selectedAnswer: null, isCorrect: null });
+                setView('quiz');
+            };
+
+            const handleAnswer = (choice) => {
+                if (quizState.selectedAnswer !== null) return;
+                const currentQ = quizState.questions[quizState.currentIndex];
+                const isCorrect = choice === currentQ.meaning;
+                isCorrect ? playSound('correct') : playSound('wrong');
+                setQuizState(prev => ({ ...prev, selectedAnswer: choice, isCorrect, score: isCorrect ? prev.score + 1 : prev.score }));
+                
+                setTimeout(() => {
+                    if (quizState.currentIndex + 1 < quizState.questions.length) {
+                        setQuizState(prev => ({ ...prev, currentIndex: prev.currentIndex + 1, selectedAnswer: null, isCorrect: null }));
+                    } else {
+                        setQuizState(prev => ({ ...prev, showResult: true }));
+                    }
+                }, 1800);
+            };
+
+            return (
+                <div className="min-h-screen p-4 md:p-8">
+                    <div className="max-w-4xl mx-auto">
+                        <header className="flex flex-col md:flex-row justify-between items-center mb-8 gap-4">
+                            <div>
+                                <h1 className="text-3xl font-bold text-indigo-600 flex items-center gap-2">
+                                    <Icon name="brain" size={32} /> Smart Wordbook
+                                </h1>
+                                <div className="flex flex-wrap items-center gap-3 mt-3">
+                                    <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-full border shadow-sm text-xs font-bold">
+                                        <Icon name="gauge" size={14} className="text-slate-400" />
+                                        <span>{speechRate}x</span>
+                                        <input type="range" min="0.5" max="2.0" step="0.1" value={speechRate} onChange={e => setSpeechRate(parseFloat(e.target.value))} className="w-16 accent-indigo-500" />
+                                    </div>
+                                    <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-full border shadow-sm text-xs font-bold">
+                                        <Icon name="music" size={14} className="text-slate-400" />
+                                        <span>{speechPitch}p</span>
+                                        <input type="range" min="0.5" max="2.0" step="0.1" value={speechPitch} onChange={e => setSpeechPitch(parseFloat(e.target.value))} className="w-16 accent-pink-500" />
+                                    </div>
+                                    <div className="flex items-center gap-1 bg-white p-1 rounded-full border shadow-sm">
+                                        <button onClick={() => setVoiceType('female')} className={`px-4 py-1.5 text-xs font-bold rounded-full transition-all ${voiceType === 'female' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-500 hover:bg-slate-50'}`}>女性</button>
+                                        <button onClick={() => setVoiceType('male')} className={`px-4 py-1.5 text-xs font-bold rounded-full transition-all ${voiceType === 'male' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-500 hover:bg-slate-50'}`}>男性</button>
+                                    </div>
+                                </div>
+                            </div>
+                            <nav className="flex bg-white rounded-xl shadow-sm border p-1">
+                                <button onClick={() => setView('input')} className={`px-4 py-2 rounded-lg flex items-center gap-2 transition ${view === 'input' ? 'bg-indigo-600 text-white shadow-sm' : 'hover:bg-slate-50'}`}><Icon name="edit-3" /> 編集</button>
+                                <button disabled={cards.length === 0} onClick={() => setView('study')} className={`px-4 py-2 rounded-lg flex items-center gap-2 transition ${view === 'study' ? 'bg-indigo-600 text-white shadow-sm' : 'hover:bg-slate-50'} disabled:opacity-30`}><Icon name="book-open" /> 学習</button>
+                                <button disabled={cards.length < 4} onClick={startQuiz} className={`px-4 py-2 rounded-lg flex items-center gap-2 transition ${view === 'quiz' ? 'bg-indigo-600 text-white shadow-sm' : 'hover:bg-slate-50'} disabled:opacity-30`}><Icon name="brain" /> クイズ</button>
+                            </nav>
+                        </header>
+
+                        <main className="bg-white rounded-2xl shadow-xl p-6 min-h-[500px]">
+                            {view === 'input' && (
+                                <div className="space-y-6 animate-in fade-in duration-300">
+                                    <textarea className="w-full h-32 p-3 bg-slate-50 rounded-lg border focus:ring-2 focus:ring-indigo-400 outline-none transition" placeholder="Apple: りんご" value={inputText} onChange={e => setInputText(e.target.value)} />
+                                    <div className="flex justify-between items-center">
+                                        <p className="text-xs text-slate-400">改行ごとに1単語として登録されます</p>
+                                        <button onClick={handleImport} className="bg-indigo-600 text-white px-6 py-2 rounded-lg hover:bg-indigo-700 flex items-center gap-2 transition active:scale-95 shadow-md"><Icon name="plus" /> 追加</button>
+                                    </div>
+                                    <div className="pt-4 border-t">
+                                        <div className="flex justify-between items-center mb-4">
+                                            <h2 className="font-bold text-slate-700">単語リスト ({cards.length})</h2>
+                                            {cards.length > 0 && <button onClick={() => { if(confirm('全て削除しますか？')) setCards([]) }} className="text-red-500 text-xs border border-red-200 px-3 py-1.5 rounded-lg hover:bg-red-50 transition">全削除</button>}
+                                        </div>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-64 overflow-y-auto custom-scrollbar">
+                                            {cards.map(c => (
+                                                <div key={c.id} className="flex justify-between p-3 bg-slate-50 rounded-xl border hover:border-indigo-200 transition group">
+                                                    <div className="flex gap-3 items-center overflow-hidden">
+                                                        <button onClick={() => speak(c.word)} className="text-indigo-400 hover:text-indigo-600 shrink-0 p-1 hover:bg-indigo-50 rounded-full transition"><Icon name="volume-2" size={18}/></button>
+                                                        <span className="text-sm font-bold text-slate-700 truncate">{c.word}</span>
+                                                    </div>
+                                                    <button onClick={() => setCards(prev => prev.filter(x => x.id !== c.id))} className="text-slate-300 hover:text-red-500 shrink-0 p-1 transition"><Icon name="trash-2" size={16}/></button>
+                                                </div>
+                                            ))}
+                                            {cards.length === 0 && <p className="col-span-full text-center py-10 text-slate-300 text-sm italic">単語を追加してください</p>}
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+
+                            {view === 'study' && (
+                                <div className="flex flex-col items-center py-10 animate-in zoom-in duration-300">
+                                    <div className="mb-4 text-slate-400 text-xs font-black tracking-widest uppercase">{currentCardIndex + 1} / {cards.length}</div>
+                                    <div className="relative w-full max-w-sm h-72 perspective-1000 cursor-pointer" onClick={() => setIsFlipped(!isFlipped)}>
+                                        <div className={`relative w-full h-full duration-500 transform-style-3d ${isFlipped ? 'rotate-y-180' : ''}`}>
+                                            {/* 表面 */}
+                                            <div className="absolute w-full h-full backface-hidden bg-indigo-50 border-2 border-indigo-200 rounded-3xl flex flex-col items-center justify-center p-8 shadow-xl">
+                                                <button onClick={(e) => { e.stopPropagation(); speak(cards[currentCardIndex].word); }} className="mb-8 p-5 bg-white rounded-full text-indigo-500 hover:scale-110 active:scale-95 transition shadow-md border border-indigo-100">
+                                                    <Icon name="volume-2" size={40} />
+                                                </button>
+                                                <h3 className="text-4xl font-black text-indigo-900 text-center break-words select-none">{cards[currentCardIndex].word}</h3>
+                                                <p className="absolute bottom-6 text-[10px] text-indigo-300 font-bold uppercase tracking-[0.2em]">Click to flip</p>
+                                            </div>
+                                            {/* 裏面 */}
+                                            <div className="absolute w-full h-full backface-hidden bg-white border-2 border-indigo-500 rounded-3xl flex flex-col items-center justify-center p-8 shadow-xl rotate-y-180">
+                                                <button onClick={(e) => { e.stopPropagation(); speak(cards[currentCardIndex].word); }} className="mb-6 text-indigo-200 hover:text-indigo-400 transition p-2 hover:bg-indigo-50 rounded-full">
+                                                    <Icon name="volume-2" size={24} />
+                                                </button>
+                                                <h3 className="text-3xl font-bold text-center break-words text-slate-700 select-none">{cards[currentCardIndex].meaning}</h3>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div className="mt-12 flex gap-10">
+                                        <button onClick={() => {setIsFlipped(false); setCurrentCardIndex((currentCardIndex - 1 + cards.length) % cards.length)}} className="p-5 bg-white border border-slate-100 text-slate-400 rounded-full hover:bg-slate-50 transition shadow-sm active:scale-90"><Icon name="chevron-left" size={24} /></button>
+                                        <button onClick={() => {setIsFlipped(false); setCurrentCardIndex((currentCardIndex + 1) % cards.length)}} className="p-5 bg-indigo-600 text-white rounded-full hover:bg-indigo-700 transition shadow-lg shadow-indigo-100 active:scale-90"><Icon name="chevron-right" size={24} /></button>
+                                    </div>
+                                </div>
+                            )}
+
+                            {view === 'quiz' && (
+                                <div className="max-w-md mx-auto animate-in fade-in duration-500">
+                                    {!quizState.showResult ? (
+                                        <div>
+                                            <div className="flex justify-between items-center mb-6 text-xs font-black text-slate-300 tracking-wider">
+                                                <span>QUESTION {quizState.currentIndex + 1} / {quizState.questions.length}</span>
+                                                <span className="bg-indigo-50 text-indigo-400 px-3 py-1 rounded-full">SCORE: {quizState.score}</span>
+                                            </div>
+                                            <div className="text-center mb-10 flex flex-col items-center">
+                                                <button onClick={() => speak(quizState.questions[quizState.currentIndex].word)} className="p-4 bg-indigo-50 rounded-full text-indigo-500 mb-6 hover:bg-indigo-100 transition border border-indigo-100 shadow-sm active:scale-95"><Icon name="volume-2" size={24} /></button>
+                                                <h2 className="text-4xl font-black text-slate-800 break-words">{quizState.questions[quizState.currentIndex].word}</h2>
+                                            </div>
+                                            <div className="grid gap-4">
+                                                {quizState.questions[quizState.currentIndex].choices.map((choice, i) => {
+                                                    const isSelected = quizState.selectedAnswer === choice;
+                                                    const isCorrectMeaning = choice === quizState.questions[quizState.currentIndex].meaning;
+                                                    
+                                                    let btnClass = "bg-white border-slate-100 hover:border-indigo-200 hover:shadow-md";
+                                                    if (quizState.selectedAnswer !== null) {
+                                                        if (isCorrectMeaning) {
+                                                            btnClass = "border-green-500 bg-green-50 text-green-700 font-bold shadow-inner ring-2 ring-green-100";
+                                                        } else if (isSelected) {
+                                                            btnClass = "border-red-500 bg-red-50 text-red-700 animate-shake shadow-inner";
+                                                        } else {
+                                                            btnClass = "opacity-40 border-slate-50 bg-slate-50";
+                                                        }
+                                                    }
+
+                                                    return (
+                                                        <button 
+                                                            key={i} 
+                                                            disabled={quizState.selectedAnswer !== null} 
+                                                            onClick={() => handleAnswer(choice)} 
+                                                            className={`p-5 rounded-2xl border-2 text-left transition-all flex justify-between items-center group ${btnClass}`}
+                                                        >
+                                                            <span className="font-medium">{choice}</span>
+                                                            {quizState.selectedAnswer !== null && isCorrectMeaning && <Icon name="check-circle-2" className="text-green-500" />}
+                                                            {quizState.selectedAnswer !== null && isSelected && !isCorrectMeaning && <Icon name="x-circle" className="text-red-500" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <div className="text-center py-10 animate-in zoom-in duration-500">
+                                            <div className="text-7xl font-black text-indigo-600 mb-6 drop-shadow-sm">{Math.round((quizState.score / quizState.questions.length) * 100)}<span className="text-2xl">%</span></div>
+                                            <h2 className="text-2xl font-bold mb-3 text-slate-800">QUIZ COMPLETE!</h2>
+                                            <p className="mb-10 text-slate-500 font-medium">You got {quizState.score} out of {quizState.questions.length} correct.</p>
+                                            <button onClick={startQuiz} className="bg-indigo-600 text-white px-10 py-4 rounded-2xl font-black hover:bg-indigo-700 transition shadow-xl shadow-indigo-100 flex items-center gap-3 mx-auto active:scale-95"><Icon name="rotate-ccw" size={20}/>TRY AGAIN</button>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </main>
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
